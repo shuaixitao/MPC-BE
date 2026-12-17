@@ -21,13 +21,15 @@
 #include "stdafx.h"
 #include <thread>
 #include <cwctype>
-#include <winhttp.h>
 #include <initializer_list>
 #include <utility>
-
-#pragma comment(lib, "winhttp.lib")
 #include "OnlineSubtitlesDlg.h"
 #include "DSUtil/HTTPAsync.h"
+// winhttp.h must come after wininet.h (pulled in by HTTPAsync.h):
+// included first, it suppresses INTERNET_SCHEME_* from wininet.h.
+#include <winhttp.h>
+
+#pragma comment(lib, "winhttp.lib")
 #include "DSUtil/FileHandle.h"
 #include "DSUtil/text.h"
 #include "rapidjsonHelper.h"
