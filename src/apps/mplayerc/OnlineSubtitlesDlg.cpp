@@ -618,13 +618,13 @@ bool AssrtApiGet(const CStringW& token, const CStringW& path, const CStringW& ex
 	if (status != 0) {
 		CStringW errmsg = JsonStr(json, "errmsg");
 		CStringW errmsgLower = errmsg;
-		errmmsgLower.MakeLower();
+		errmsgLower.MakeLower();
 		if (status == 20001 || errmsgLower.Find(L"invalid token") >= 0) {
 			error = strings.assrtTokenInvalid;
 			return false;
 		}
 		if (errmsg.IsEmpty()) {
-			errmmsg.Format(L"%d", status);
+			errmsg.Format(L"%d", status);
 		}
 		error.Format(strings.apiErrorFmt, L"Assrt", errmsg.GetString());
 		return false;
