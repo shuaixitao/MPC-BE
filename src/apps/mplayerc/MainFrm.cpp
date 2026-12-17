@@ -35,6 +35,7 @@
 #include "OpenDlg.h"
 #include "SaveTaskDlg.h"
 #include "GoToDlg.h"
+#include "OnlineSubtitlesDlg.h"
 #include "PnSPresetsDlg.h"
 #include "MediaTypesDlg.h"
 #include "SaveFFmpegDialog.h"
@@ -273,6 +274,8 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
 	ON_UPDATE_COMMAND_UI(ID_FILE_SAVE_THUMBNAILS, OnUpdateFileSaveThumbnails)
 	ON_COMMAND(ID_FILE_LOAD_SUBTITLE, OnFileLoadSubtitle)
 	ON_UPDATE_COMMAND_UI(ID_FILE_LOAD_SUBTITLE, OnUpdateFileLoadSubtitle)
+	ON_COMMAND(ID_FILE_ISDB_SEARCH, OnFileOnlineSubtitleSearch)
+	ON_UPDATE_COMMAND_UI(ID_FILE_ISDB_SEARCH, OnUpdateFileLoadSubtitle)
 	ON_COMMAND(ID_FILE_SAVE_SUBTITLE, OnFileSaveSubtitle)
 	ON_UPDATE_COMMAND_UI(ID_FILE_SAVE_SUBTITLE, OnUpdateFileSaveSubtitle)
 	ON_COMMAND(ID_FILE_LOAD_AUDIO, OnFileLoadAudio)
@@ -6946,6 +6949,49 @@ void CMainFrame::OnUpdateFileLoadSubtitle(CCmdUI *pCmdUI)
 {
 	//pCmdUI->Enable(m_eMediaLoadState == MLS_LOADED && /*m_pCAP &&*/ !m_bAudioOnly);
 	pCmdUI->Enable((m_pCAP || m_pDVS) && !m_bAudioOnly && GetPlaybackMode() != PM_DVD);
+}
+
+void CMainFrame::OnFileOnlineSubtitleSearch()
+{
+	if (!CanShowDialog()) {
+		return;
+	}
+	if (!m_pCAP && !m_pDVS) {
+		AfxMessageBox(ResStr(IDS_MAINFRM_60)+
+					  ResStr(IDS_MAINFRM_61)+
+					  ResStr(IDS_MAINFRM_64)
+					  , MB_OK);
+		return;
+	}
+
+	COnlineSubtitlesDlg dlg(GetCurFileName(), GetModalParent());
+	if (dlg.DoModal() != IDOK || dlg.m_downloadedFiles.empty()) {
+		return;
+	}
+
+	bool loaded = false;
+	for (const auto& fn : dlg.m_downloadedFiles) {
+		if (m_pDVS) {
+			if (SUCCEEDED(m_pDVS->put_FileName((LPWSTR)(LPCWSTR)fn))) {
+				m_pDVS->put_SelectedLanguage(0);
+				m_pDVS->put_HideSubtitles(true);
+				m_pDVS->put_HideSubtitles(false);
+				loaded = true;
+			}
+		} else {
+			ISubStream *pSubStream = nullptr;
+			if (LoadSubtitle(fn, &pSubStream, false)) {
+				SetSubtitle(pSubStream);
+				AddSubtitlePathsAddons(fn.GetString());
+				loaded = true;
+			}
+		}
+	}
+	if (!loaded) {
+		AfxMessageBox(ResStr(IDS_ONLINESUB_ERR_LOAD), MB_OK | MB_ICONHAND);
+	}
+
+	SetToolBarSubtitleButton();
 }
 
 void CMainFrame::OnFileLoadAudio()
@@ -15344,7 +15390,7 @@ void CMainFrame::SetupSubtitlesSubMenu()
 
 	submenu.AppendMenuW(MF_SEPARATOR);
 	submenu.AppendMenuW(MF_BYCOMMAND | MF_STRING | MF_ENABLED, ID_FILE_LOAD_SUBTITLE, ResStr(IDS_AG_LOAD_SUBTITLE));
-
+	submenu.AppendMenuW(MF_BYCOMMAND | MF_STRING | MF_ENABLED, ID_FILE_ISDB_SEARCH, ResStr(IDS_AG_ONLINE_SUBTITLE));
 
 	CMenu submenu2;
 	submenu2.CreatePopupMenu();
@@ -15377,6 +15423,7 @@ void CMainFrame::SetupSubtitlesRButtonMenu()
 
 	submenu.AppendMenuW(MF_BYCOMMAND | MF_STRING | MF_ENABLED, ID_SUBTITLES_OPTIONS, ResStr(IDS_SUBTITLES_OPTIONS));
 	submenu.AppendMenuW(MF_BYCOMMAND | MF_STRING | MF_ENABLED, ID_FILE_LOAD_SUBTITLE, ResStr(IDS_AG_LOAD_SUBTITLE));
+	submenu.AppendMenuW(MF_BYCOMMAND | MF_STRING | MF_ENABLED, ID_FILE_ISDB_SEARCH, ResStr(IDS_AG_ONLINE_SUBTITLE));
 	submenu.AppendMenuW(MF_BYCOMMAND | MF_STRING | MF_ENABLED, ID_SUBTITLES_STYLES, ResStr(IDS_SUBTITLES_STYLES));
 	submenu.AppendMenuW(MF_BYCOMMAND | MF_STRING | MF_ENABLED, ID_SUBTITLES_RELOAD, ResStr(IDS_SUBTITLES_RELOAD));
 	submenu.AppendMenuW(MF_SEPARATOR);

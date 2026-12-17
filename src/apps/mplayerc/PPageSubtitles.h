@@ -42,6 +42,8 @@ public:
 	CString m_szAutoloadPaths;
 	CComboBox m_cbDefaultEncoding;
 	BOOL m_bAutoDetectCodePage          = FALSE;
+	CString m_szAssrtToken;
+	CString m_szSubdlApiKey;
 
 protected:
 	virtual void DoDataExchange(CDataExchange* pDX);

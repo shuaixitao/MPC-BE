@@ -143,6 +143,7 @@
     <ClCompile Include="FileDropTarget.cpp" />
     <ClCompile Include="FullscreenWnd.cpp" />
     <ClCompile Include="GoToDlg.cpp" />
+    <ClCompile Include="OnlineSubtitlesDlg.cpp" />
     <ClCompile Include="Ifo.cpp" />
     <ClCompile Include="KeyProvider.cpp" />
     <ClCompile Include="LcdSupport.cpp" />
@@ -283,6 +284,7 @@
     <ClInclude Include="FilterEnum.h" />
     <ClInclude Include="FullscreenWnd.h" />
     <ClInclude Include="GoToDlg.h" />
+    <ClInclude Include="OnlineSubtitlesDlg.h" />
     <ClInclude Include="Ifo.h" />
     <ClInclude Include="KeyProvider.h" />
     <ClInclude Include="LcdSupport.h" />

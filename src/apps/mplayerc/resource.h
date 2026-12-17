@@ -1813,6 +1813,28 @@
 #define IDS_AG_WINDOW_TO_PRIMARYSCREEN  44102
 #define IDS_EXTERNAL                    44103
 #define IDS_SUB_SAVE_EXTERNAL_STYLE_FILE 44104
+#define IDS_AG_ONLINE_SUBTITLE                44105
+#define IDS_ONLINESUB_BOTH_SOURCES            44106
+#define IDS_ONLINESUB_COL_SOURCE              44107
+#define IDS_ONLINESUB_COL_TITLE               44108
+#define IDS_ONLINESUB_COL_LANGUAGE            44109
+#define IDS_ONLINESUB_COL_FORMAT              44110
+#define IDS_ONLINESUB_COL_INFO                44111
+#define IDS_ONLINESUB_HINT                    44112
+#define IDS_ONLINESUB_SEARCHING               44113
+#define IDS_ONLINESUB_DOWNLOADING             44114
+#define IDS_ONLINESUB_FOUND                   44115
+#define IDS_ONLINESUB_NO_RESULTS              44116
+#define IDS_ONLINESUB_FULL_SEASON             44117
+#define IDS_ONLINESUB_ERR_NETWORK             44118
+#define IDS_ONLINESUB_ERR_API                 44119
+#define IDS_ONLINESUB_ERR_NO_FILES            44120
+#define IDS_ONLINESUB_ERR_ARCHIVE_ONLY        44121
+#define IDS_ONLINESUB_ERR_DOWNLOAD            44122
+#define IDS_ONLINESUB_ERR_LOAD                44123
+#define IDS_ONLINESUB_ERR_NO_QUERY            44124
+#define IDS_ONLINESUB_ERR_NO_ASSRT_TOKEN      44125
+#define IDS_ONLINESUB_ERR_NO_SUBDL_KEY        44126
 
 // Next default values for new objects
 //

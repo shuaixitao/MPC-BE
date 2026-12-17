@@ -997,14 +997,19 @@ BEGIN
     EDITTEXT        IDC_EDIT3,15,149,275,14,ES_AUTOHSCROLL
 END
 
-IDD_SUBTITLEDL_DLG DIALOGEX 0, 0, 500, 200
+IDD_SUBTITLEDL_DLG DIALOGEX 0, 0, 560, 292
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Subtitles available online"
+CAPTION "Find Online Subtitles"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
-    CONTROL         "",IDC_LIST1,"SysListView32",LVS_REPORT | LVS_ALIGNLEFT | WS_BORDER | WS_TABSTOP,5,5,490,157
-    CONTROL         "Replace currently loaded subtitles",IDC_CHECK1,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,5,169,150,9
-    DEFPUSHBUTTON   "Download && Open",IDOK,397,166,98,14
+    LTEXT           "Title:",IDC_STATIC,5,8,30,8
+    EDITTEXT        IDC_EDIT1,38,5,345,13,ES_AUTOHSCROLL
+    COMBOBOX        IDC_COMBO1,387,5,95,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "Search",IDC_BUTTON1,486,5,69,14
+    CONTROL         "",IDC_LIST1,"SysListView32",LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_ALIGNLEFT | WS_BORDER | WS_TABSTOP,5,24,550,238
+    LTEXT           "",IDC_STATIC1,5,266,385,22
+    PUSHBUTTON      "Download && Load",IDC_BUTTON2,397,272,98,14
+    PUSHBUTTON      "Cancel",IDCANCEL,500,272,55,14
 END
 
 IDD_FILEPROPRES DIALOGEX 0, 0, 234, 202
@@ -1268,6 +1273,12 @@ BEGIN
     LTEXT           "Default code page:",IDC_STATIC,10,108,120,8
     COMBOBOX        IDC_COMBO3,10,120,277,30,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL         "Automatically detect code page",IDC_CHECK5,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,135,178,10
+    GROUPBOX        "Online subtitles (Assrt / SubDL)",IDC_STATIC,5,155,286,58
+    LTEXT           "Assrt token:",IDC_STATIC,10,168,70,8
+    EDITTEXT        IDC_EDIT2,85,166,202,13,ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT           "SubDL API key:",IDC_STATIC,10,186,70,8
+    EDITTEXT        IDC_EDIT3,85,184,202,13,ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT           "Free token/key from your assrt.net / subdl.com account panel.",IDC_STATIC,10,201,277,8
 END
 
 IDD_UPDATE_DIALOG DIALOGEX 0, 0, 238, 60
@@ -1665,6 +1676,7 @@ BEGIN
         MENUITEM "Save &Thumbnails...",         ID_FILE_SAVE_THUMBNAILS
         MENUITEM SEPARATOR
         MENUITEM "&Load Subtitle...",           ID_FILE_LOAD_SUBTITLE
+        MENUITEM "Find &Online Subtitles...",  ID_FILE_ISDB_SEARCH
         MENUITEM "Save S&ubtitle...",           ID_FILE_SAVE_SUBTITLE
         MENUITEM SEPARATOR
         MENUITEM "P&roperties",                 ID_FILE_PROPERTIES
@@ -1806,6 +1818,7 @@ BEGIN
             MENUITEM "Save &Thumbnails...",         ID_FILE_SAVE_THUMBNAILS
             MENUITEM SEPARATOR
             MENUITEM "&Load Subtitle...",           ID_FILE_LOAD_SUBTITLE
+            MENUITEM "Find &Online Subtitles...",  ID_FILE_ISDB_SEARCH
             MENUITEM "Save S&ubtitle...",           ID_FILE_SAVE_SUBTITLE
             MENUITEM SEPARATOR
             MENUITEM "P&roperties",                 ID_FILE_PROPERTIES
@@ -1937,6 +1950,7 @@ BEGIN
             MENUITEM "Save &Thumbnails...",         ID_FILE_SAVE_THUMBNAILS
             MENUITEM SEPARATOR
             MENUITEM "&Load Subtitle...",           ID_FILE_LOAD_SUBTITLE
+            MENUITEM "Find &Online Subtitles...",  ID_FILE_ISDB_SEARCH
             MENUITEM "Save S&ubtitle...",           ID_FILE_SAVE_SUBTITLE
             MENUITEM SEPARATOR
             MENUITEM "Prope&rties",                 ID_FILE_PROPERTIES
@@ -2634,6 +2648,28 @@ BEGIN
     IDS_PPAGE_OUTPUT_SURF_2D "2D surfaces"
     IDS_PPAGE_OUTPUT_SURF_3D "3D surfaces (recommended)"
     IDS_DOWNLOAD_SUBS       "Download subtitles"
+    IDS_AG_ONLINE_SUBTITLE                "Find Online Subtitles..."
+    IDS_ONLINESUB_BOTH_SOURCES            "Assrt + SubDL"
+    IDS_ONLINESUB_COL_SOURCE              "Source"
+    IDS_ONLINESUB_COL_TITLE               "Title"
+    IDS_ONLINESUB_COL_LANGUAGE            "Language"
+    IDS_ONLINESUB_COL_FORMAT              "Format"
+    IDS_ONLINESUB_COL_INFO                "Info"
+    IDS_ONLINESUB_HINT                    "Enter a title and search. Double-click a result to download and load it."
+    IDS_ONLINESUB_SEARCHING               "Searching..."
+    IDS_ONLINESUB_DOWNLOADING             "Downloading subtitle..."
+    IDS_ONLINESUB_FOUND                   "%d subtitle(s) found. Double-click to download and load."
+    IDS_ONLINESUB_NO_RESULTS              "No subtitles found. Try another title."
+    IDS_ONLINESUB_FULL_SEASON             "full season"
+    IDS_ONLINESUB_ERR_NETWORK             "Network request failed. Check your connection and try again."
+    IDS_ONLINESUB_ERR_API                 "%s API error: %s"
+    IDS_ONLINESUB_ERR_NO_FILES            "No downloadable subtitle files in this result."
+    IDS_ONLINESUB_ERR_ARCHIVE_ONLY        "This subtitle is an archive bundle (zip/rar) with no direct files; not supported yet."
+    IDS_ONLINESUB_ERR_DOWNLOAD            "Subtitle download failed."
+    IDS_ONLINESUB_ERR_LOAD                "Subtitle downloaded but could not be loaded."
+    IDS_ONLINESUB_ERR_NO_QUERY            "Enter a title to search."
+    IDS_ONLINESUB_ERR_NO_ASSRT_TOKEN      "Assrt token is not set (Options > Subtitles)."
+    IDS_ONLINESUB_ERR_NO_SUBDL_KEY        "SubDL API key is not set (Options > Subtitles)."
     IDS_CM_INPUT_AUTO       "Auto-Detect"
     IDS_CM_AMBIENTLIGHT_BRIGHT "Bright (2.2 Gamma)"
     IDS_CM_AMBIENTLIGHT_DIM "Dim (2.35 Gamma)"

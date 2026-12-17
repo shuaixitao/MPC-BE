@@ -215,6 +215,7 @@ void CAppSettings::CreateCommands()
 	addcmd(ID_FILE_SAVE_THUMBNAILS,		IDS_FILE_SAVE_THUMBNAILS);
 
 	addcmd(ID_FILE_LOAD_SUBTITLE,		IDS_AG_LOAD_SUBTITLE,		'L', FCONTROL);
+	addcmd(ID_FILE_ISDB_SEARCH,		IDS_AG_ONLINE_SUBTITLE,	'L', FCONTROL|FSHIFT);
 	addcmd(ID_FILE_SAVE_SUBTITLE,		IDS_AG_SAVE_SUBTITLE,		'S', FCONTROL);
 	addcmd(ID_FILE_CLOSEPLAYLIST,		IDS_AG_CLOSE,				'C', FCONTROL);
 	addcmd(ID_FILE_PROPERTIES,			IDS_AG_PROPERTIES,			VK_F10, FSHIFT);
@@ -617,6 +618,9 @@ void CAppSettings::ResetSettings()
 	strSubtitlePaths = DEFAULT_SUBTITLE_PATHS;
 	iSubtitleDefaultCodePage = CP_ACP;
 	bSubtitleAutoDetectCodePage = false;
+	strAssrtToken.Empty();
+	strSubdlApiKey.Empty();
+	iOnlineSubtitleSource = 2;
 
 	fUseDefaultSubtitlesStyle = false;
 
@@ -1030,6 +1034,9 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 	profile.ReadString(IDS_R_SETTINGS, IDS_RS_SUBTITLEPATHS, strSubtitlePaths);
 	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_SUBTITLE_DEFAULT_CODEPAGE, iSubtitleDefaultCodePage);
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_SUBTITLE_AUTODETECTCODEPAGE, bSubtitleAutoDetectCodePage);
+	profile.ReadString(IDS_R_SETTINGS, IDS_RS_ASSRT_TOKEN, strAssrtToken);
+	profile.ReadString(IDS_R_SETTINGS, IDS_RS_SUBDL_APIKEY, strSubdlApiKey);
+	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_ONLINESUB_SOURCE, iOnlineSubtitleSource, 0, 2);
 
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_USEDEFAULTSUBTITLESSTYLE, fUseDefaultSubtitlesStyle);
 
@@ -1724,6 +1731,9 @@ void CAppSettings::SaveSettings()
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_SUBTITLE_DEFAULT_CODEPAGE, iSubtitleDefaultCodePage);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_USEDEFAULTSUBTITLESSTYLE, fUseDefaultSubtitlesStyle);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_SUBTITLE_AUTODETECTCODEPAGE, bSubtitleAutoDetectCodePage);
+	profile.WriteString(IDS_R_SETTINGS, IDS_RS_ASSRT_TOKEN, strAssrtToken);
+	profile.WriteString(IDS_R_SETTINGS, IDS_RS_SUBDL_APIKEY, strSubdlApiKey);
+	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_ONLINESUB_SOURCE, iOnlineSubtitleSource);
 
 	// Audio
 	profile.WriteInt(IDS_R_AUDIO, IDS_RS_VOLUME, nVolume);

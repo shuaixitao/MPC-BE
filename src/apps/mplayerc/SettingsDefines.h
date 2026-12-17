@@ -71,6 +71,9 @@
 #define IDS_RS_SUBTITLEPATHS				L"SubtitlePaths"
 #define IDS_RS_SUBTITLE_DEFAULT_CODEPAGE	L"SubtitleDefaultCodePage"
 #define IDS_RS_SUBTITLE_AUTODETECTCODEPAGE	L"SubtitleAutoDetectCodePage"
+#define IDS_RS_ASSRT_TOKEN					L"AssrtToken"
+#define IDS_RS_SUBDL_APIKEY					L"SubdlApiKey"
+#define IDS_RS_ONLINESUB_SOURCE				L"OnlineSubtitleSource"
 #define IDS_RS_USEDEFAULTSUBTITLESSTYLE		L"UseDefaultsubtitlesStyle"
 #define IDS_RS_THUMBWIDTH					L"ThumbWidth"
 

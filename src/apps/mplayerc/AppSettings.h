@@ -699,6 +699,9 @@ public:
 	bool			fUseSybresync;
 	int				iSubtitleDefaultCodePage;
 	bool			bSubtitleAutoDetectCodePage;
+	CString			strAssrtToken;
+	CString			strSubdlApiKey;
+	int				iOnlineSubtitleSource;
 
 	// Subtitles - Rendering
 	bool			fOverridePlacement;

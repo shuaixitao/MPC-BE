@@ -68,6 +68,8 @@ void CPPageSubtitles::DoDataExchange(CDataExchange* pDX)
 	DDX_Text(pDX, IDC_EDIT1, m_szAutoloadPaths);
 	DDX_Control(pDX, IDC_COMBO3, m_cbDefaultEncoding);
 	DDX_Check(pDX, IDC_CHECK5, m_bAutoDetectCodePage);
+	DDX_Text(pDX, IDC_EDIT2, m_szAssrtToken);
+	DDX_Text(pDX, IDC_EDIT3, m_szSubdlApiKey);
 }
 
 BOOL CPPageSubtitles::OnInitDialog()
@@ -99,6 +101,8 @@ BOOL CPPageSubtitles::OnInitDialog()
 	SelectByItemData(m_cbDefaultEncoding, s.iSubtitleDefaultCodePage);
 
 	m_bAutoDetectCodePage = s.bSubtitleAutoDetectCodePage;
+	m_szAssrtToken = s.strAssrtToken;
+	m_szSubdlApiKey = s.strSubdlApiKey;
 
 	UpdateData(FALSE);
 
@@ -125,6 +129,8 @@ BOOL CPPageSubtitles::OnApply()
 	s.strSubtitlePaths             = m_szAutoloadPaths;
 	s.iSubtitleDefaultCodePage     = GetCurItemData(m_cbDefaultEncoding);
 	s.bSubtitleAutoDetectCodePage  = !!m_bAutoDetectCodePage;
+	s.strAssrtToken                = m_szAssrtToken;
+	s.strSubdlApiKey               = m_szSubdlApiKey;
 
 	if (fAutoReloadExtSubtitles != s.fAutoReloadExtSubtitles) {
 		auto pFrame = AfxGetMainFrame();

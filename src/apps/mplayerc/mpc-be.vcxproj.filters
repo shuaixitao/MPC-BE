@@ -303,6 +303,9 @@
     <ClCompile Include="GoToDlg.cpp">
       <Filter>Dialogs</Filter>
     </ClCompile>
+    <ClCompile Include="OnlineSubtitlesDlg.cpp">
+      <Filter>Dialogs</Filter>
+    </ClCompile>
     <ClCompile Include="ComPropertyPage.cpp">
       <Filter>Player Options</Filter>
     </ClCompile>
@@ -730,6 +733,9 @@
     </ClInclude>
     <ClInclude Include="FavoriteOrganizeDlg.h">
       <Filter>Dialogs</Filter>
+    </ClInclude>
+    <ClInclude Include="OnlineSubtitlesDlg.h">
+      <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="GoToDlg.h">
       <Filter>Dialogs</Filter>
