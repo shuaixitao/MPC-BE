@@ -21,6 +21,11 @@
 #include "stdafx.h"
 #include <thread>
 #include <cwctype>
+#include <winhttp.h>
+#include <initializer_list>
+#include <utility>
+
+#pragma comment(lib, "winhttp.lib")
 #include "OnlineSubtitlesDlg.h"
 #include "DSUtil/HTTPAsync.h"
 #include "DSUtil/FileHandle.h"
@@ -120,52 +125,34 @@ CStringW EncodeUrlPathIfNeeded(const CStringW& path)
 	return out;
 }
 
-bool HttpGet(const CStringW& url, const CStringW& headers, std::vector<BYTE>& out, size_t maxSize)
-{
-	out.clear();
-	CHTTPAsync http;
-	const CStringW allHeaders = headers + L"Accept-Encoding: identity\r\n";
-	if (FAILED(http.Connect(url, http::connectTimeout, allHeaders))) {
-		return false;
-	}
-	if (http.IsCompressed() && http.GetLenght() > 0 && http.GetLenght() <= maxSize) {
-		if (http.GetUncompressed(out)) {
-			return !out.empty() && out.size() <= maxSize;
-		}
-		out.clear();
-		return false;
-	}
-	BYTE buffer[64 * 1024];
-	for (;;) {
-		DWORD dwSizeRead = 0;
-		const HRESULT hr = http.Read(buffer, sizeof(buffer), dwSizeRead, http::readTimeout);
-		if (hr != S_OK) {
-			break;
-		}
-		if (dwSizeRead == 0) {
-			break;
-		}
-		if (out.size() + dwSizeRead > maxSize) {
-			out.clear();
-			return false;
-		}
-		out.insert(out.end(), buffer, buffer + dwSizeRead);
-	}
-	return !out.empty();
-}
+// A full browser UA: some front-end devices answer a bare
+// "Mozilla/5.0" with a non-HTTP block page.
+const wchar_t* const BROWSER_UA =
+	L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+	L"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 // Diagnostics for an API request, shown in the status line so a
 // screenshot is enough to tell connection failure / HTTP status /
-// API error / parse failure apart.
+// API error / parse failure apart, and which channel was tried.
 struct HttpDiag {
 	DWORD httpStatus = 0;
 	DWORD winError = 0;
 	bool parseError = false;
+	CStringW channel; // e.g. L"https/winhttp"; empty = legacy format
 
 	CStringW Describe() const
 	{
 		CStringW out;
-		if (winError != 0) {
+		if (!channel.IsEmpty()) {
+			if (winError != 0) {
+				out.Format(L"%s %lu", channel.GetString(), winError);
+			} else if (httpStatus != 0) {
+				out.Format(L"%s HTTP %lu%s", channel.GetString(), httpStatus,
+						   parseError ? L" parse" : L"");
+			} else {
+				out = channel + L" no-response";
+			}
+		} else if (winError != 0) {
 			out.Format(L"WinInet %lu", winError);
 		} else if (httpStatus != 0) {
 			out.Format(L"HTTP %lu", httpStatus);
@@ -179,30 +166,30 @@ struct HttpDiag {
 	}
 };
 
-// GET a JSON API endpoint. Unlike CHTTPAsync (built for media
-// streaming, it fails on any non-200 and discards the body), this
-// returns the parsed body even for HTTP error statuses: Assrt
-// answers API errors such as an invalid token with HTTP 400 plus a
-// JSON error body, which must not be misreported as a network
-// failure. Returns false only on transport or JSON parse failure.
-bool HttpApiGetJson(const CStringW& url, rapidjson::Document& json, HttpDiag& diag)
+// Raw GET via WinInet. Returns true when the server answered (any
+// HTTP status; the body is in `data`), false on transport failure.
+bool WinInetGetRaw(const CStringW& url, bool direct, const CStringW& extraHeaders,
+				   size_t maxSize, std::vector<BYTE>& data, HttpDiag& diag)
 {
-	diag = HttpDiag();
+	data.clear();
 	CUrlParser parser;
 	if (!parser.Parse(url)) {
 		diag.winError = ERROR_INVALID_PARAMETER;
 		return false;
 	}
 	const bool secure = parser.GetScheme() == INTERNET_SCHEME_HTTPS;
-	HINTERNET hSession = ::InternetOpenW(L"Mozilla/5.0", INTERNET_OPEN_TYPE_PRECONFIG,
+	HINTERNET hSession = ::InternetOpenW(BROWSER_UA,
+										 direct ? INTERNET_OPEN_TYPE_DIRECT
+												: INTERNET_OPEN_TYPE_PRECONFIG,
 										 nullptr, nullptr, 0);
 	if (!hSession) {
 		diag.winError = ::GetLastError();
 		return false;
 	}
-	DWORD timeout = 10000;
+	DWORD timeout = 8000;
 	::InternetSetOptionW(hSession, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
 	::InternetSetOptionW(hSession, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+	timeout = 12000;
 	::InternetSetOptionW(hSession, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
 
 	bool ok = false;
@@ -217,42 +204,38 @@ bool HttpApiGetJson(const CStringW& url, rapidjson::Document& json, HttpDiag& di
 		if (secure) {
 			flags |= INTERNET_FLAG_SECURE;
 		}
-		HINTERNET hRequest = ::HttpOpenRequestW(hConnect, L"GET", path, nullptr,
+		HINTERNET hRequest = ::HttpOpenRequestW(hConnect, L"GET", path, L"HTTP/1.1",
 												nullptr, nullptr, flags, 0);
 		if (!hRequest) {
 			diag.winError = ::GetLastError();
 		} else {
-			const CStringW headers = L"Accept: application/json\r\nAccept-Encoding: identity\r\n";
+			const CStringW headers = extraHeaders
+									 + L"Accept: application/json, */*\r\n"
+									   L"Accept-Encoding: identity\r\n";
 			if (!::HttpSendRequestW(hRequest, headers, headers.GetLength(), nullptr, 0)) {
 				diag.winError = ::GetLastError();
 			} else {
 				DWORD statusLen = sizeof(diag.httpStatus);
 				::HttpQueryInfoW(hRequest, HTTP_QUERY_FLAG_NUMBER | HTTP_QUERY_STATUS_CODE,
 								 &diag.httpStatus, &statusLen, nullptr);
-				std::vector<BYTE> data;
 				BYTE buffer[64 * 1024];
+				ok = true;
 				for (;;) {
 					DWORD read = 0;
 					if (!::InternetReadFile(hRequest, buffer, sizeof(buffer), &read)) {
 						diag.winError = ::GetLastError();
+						ok = false;
 						break;
 					}
 					if (read == 0) {
 						break;
 					}
-					if (data.size() + read > MAX_API_RESPONSE) {
+					if (data.size() + read > maxSize) {
 						diag.parseError = true;
+						ok = false;
 						break;
 					}
 					data.insert(data.end(), buffer, buffer + read);
-				}
-				if (diag.winError == 0 && !diag.parseError) {
-					data.push_back(0);
-					if (json.Parse(reinterpret_cast<const char*>(data.data())).HasParseError()) {
-						diag.parseError = true;
-					} else {
-						ok = true;
-					}
 				}
 			}
 			::InternetCloseHandle(hRequest);
@@ -261,6 +244,218 @@ bool HttpApiGetJson(const CStringW& url, rapidjson::Document& json, HttpDiag& di
 	}
 	::InternetCloseHandle(hSession);
 	return ok;
+}
+
+// Raw GET via WinHTTP, a different stack from WinInet: it parses
+// chunked responses and handles proxies differently, which matters
+// for api.assrt.net (nginx, chunked, no Content-Length) where
+// WinInet on some machines fails with ERROR_HTTP_INVALID_SERVER_RESPONSE
+// (12152) even though the server answers normally. `accessType` is
+// WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY (system/per-user proxy settings)
+// or WINHTTP_ACCESS_TYPE_NO_PROXY (direct).
+bool WinHttpGetRaw(const CStringW& url, DWORD accessType, const CStringW& extraHeaders,
+				   size_t maxSize, std::vector<BYTE>& data, HttpDiag& diag)
+{
+	data.clear();
+	CUrlParser parser;
+	if (!parser.Parse(url)) {
+		diag.winError = ERROR_INVALID_PARAMETER;
+		return false;
+	}
+	const bool secure = parser.GetScheme() == INTERNET_SCHEME_HTTPS;
+	HINTERNET hSession = ::WinHttpOpen(BROWSER_UA, accessType,
+									   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+	if (!hSession) {
+		diag.winError = ::GetLastError();
+		return false;
+	}
+	::WinHttpSetTimeouts(hSession, 6000, 8000, 8000, 12000);
+
+	bool ok = false;
+	HINTERNET hConnect = ::WinHttpConnect(hSession, parser.GetHostName(),
+										  parser.GetPortNumber(), 0);
+	if (!hConnect) {
+		diag.winError = ::GetLastError();
+	} else {
+		const CStringW path = CStringW(parser.GetUrlPath()) + CStringW(parser.GetExtraInfo());
+		static const wchar_t* acceptTypes[] = { L"application/json", L"*/*", nullptr };
+		HINTERNET hRequest = ::WinHttpOpenRequest(hConnect, L"GET", path, nullptr,
+												  WINHTTP_NO_REFERER, acceptTypes,
+												  secure ? WINHTTP_FLAG_SECURE : 0);
+		if (!hRequest) {
+			diag.winError = ::GetLastError();
+		} else {
+			DWORD decompression = WINHTTP_DECOMPRESSION_FLAG_GZIP
+								  | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+			::WinHttpSetOption(hRequest, WINHTTP_OPTION_DECOMPRESSION,
+							   &decompression, sizeof(decompression));
+			const CStringW headers = extraHeaders
+									 + L"Accept: application/json, */*\r\n"
+									   L"Accept-Encoding: gzip, deflate\r\n";
+			if (!::WinHttpSendRequest(hRequest, headers, headers.GetLength(),
+									  WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+				diag.winError = ::GetLastError();
+			} else if (!::WinHttpReceiveResponse(hRequest, nullptr)) {
+				diag.winError = ::GetLastError();
+			} else {
+				DWORD statusLen = sizeof(diag.httpStatus);
+				::WinHttpQueryHeaders(hRequest,
+									  WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+									  WINHTTP_HEADER_NAME_BY_INDEX, &diag.httpStatus,
+									  &statusLen, WINHTTP_NO_HEADER_INDEX);
+				BYTE buffer[64 * 1024];
+				ok = true;
+				for (;;) {
+					DWORD read = 0;
+					if (!::WinHttpReadData(hRequest, buffer, sizeof(buffer), &read)) {
+						diag.winError = ::GetLastError();
+						ok = false;
+						break;
+					}
+					if (read == 0) {
+						break;
+					}
+					if (data.size() + read > maxSize) {
+						diag.parseError = true;
+						ok = false;
+						break;
+					}
+					data.insert(data.end(), buffer, buffer + read);
+				}
+			}
+			::WinHttpCloseHandle(hRequest);
+		}
+		::WinHttpCloseHandle(hConnect);
+	}
+	::WinHttpCloseHandle(hSession);
+	return ok;
+}
+
+enum class ApiChannel {
+	WinHttpAutoProxy,
+	WinInetPreconfig,
+	WinHttpDirect,
+	WinInetDirect,
+};
+
+const wchar_t* ChannelLabel(ApiChannel channel)
+{
+	switch (channel) {
+	case ApiChannel::WinHttpAutoProxy: return L"winhttp-proxy";
+	case ApiChannel::WinInetPreconfig: return L"wininet";
+	case ApiChannel::WinHttpDirect:    return L"winhttp";
+	case ApiChannel::WinInetDirect:    return L"direct";
+	}
+	return L"?";
+}
+
+// GET a JSON API endpoint over one channel. Unlike CHTTPAsync (built
+// for media streaming, it fails on any non-200 and discards the
+// body), this returns the parsed body even for HTTP error statuses:
+// Assrt answers API errors such as an invalid token with HTTP 400
+// plus a JSON error body, which must not be misreported as a network
+// failure. Returns false only on transport or JSON parse failure.
+bool HttpApiGetJsonChannel(const CStringW& url, ApiChannel channel,
+						   rapidjson::Document& json, HttpDiag& diag,
+						   bool connectionClose = false)
+{
+	diag = HttpDiag();
+	// Assrt requests ask the server/proxy to close after responding:
+	// with chunked bodies and no Content-Length, a reused or
+	// half-closed connection through a TUN-mode proxy is one way to
+	// get a response WinInet cannot parse (12152).
+	const CStringW extraHeaders = connectionClose ? L"Connection: close\r\n" : CStringW();
+	std::vector<BYTE> data;
+	bool answered = false;
+	switch (channel) {
+	case ApiChannel::WinHttpAutoProxy:
+		answered = WinHttpGetRaw(url, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+								 extraHeaders, MAX_API_RESPONSE, data, diag);
+		break;
+	case ApiChannel::WinHttpDirect:
+		answered = WinHttpGetRaw(url, WINHTTP_ACCESS_TYPE_NO_PROXY,
+								 extraHeaders, MAX_API_RESPONSE, data, diag);
+		break;
+	case ApiChannel::WinInetPreconfig:
+		answered = WinInetGetRaw(url, false, extraHeaders, MAX_API_RESPONSE, data, diag);
+		break;
+	case ApiChannel::WinInetDirect:
+		answered = WinInetGetRaw(url, true, extraHeaders, MAX_API_RESPONSE, data, diag);
+		break;
+	}
+	if (!answered) {
+		return false;
+	}
+	data.push_back(0);
+	if (json.Parse(reinterpret_cast<const char*>(data.data())).HasParseError()) {
+		diag.parseError = true;
+		return false;
+	}
+	return true;
+}
+
+// Default single-channel variant (WinInet with system proxy settings).
+// SubDL works over this channel; do not change its behaviour.
+bool HttpApiGetJson(const CStringW& url, rapidjson::Document& json, HttpDiag& diag)
+{
+	return HttpApiGetJsonChannel(url, ApiChannel::WinInetPreconfig, json, diag);
+}
+
+bool HttpGet(const CStringW& url, const CStringW& headers, std::vector<BYTE>& out, size_t maxSize)
+{
+	out.clear();
+	CHTTPAsync http;
+	const CStringW allHeaders = headers + L"Accept-Encoding: identity\r\n";
+	if (SUCCEEDED(http.Connect(url, http::connectTimeout, allHeaders))) {
+		if (http.IsCompressed() && http.GetLenght() > 0 && http.GetLenght() <= maxSize) {
+			if (http.GetUncompressed(out) && !out.empty() && out.size() <= maxSize) {
+				return true;
+			}
+			out.clear();
+		} else {
+			BYTE buffer[64 * 1024];
+			for (;;) {
+				DWORD dwSizeRead = 0;
+				const HRESULT hr = http.Read(buffer, sizeof(buffer), dwSizeRead, http::readTimeout);
+				if (hr != S_OK || dwSizeRead == 0) {
+					break;
+				}
+				if (out.size() + dwSizeRead > maxSize) {
+					out.clear();
+					break;
+				}
+				out.insert(out.end(), buffer, buffer + dwSizeRead);
+			}
+			if (!out.empty()) {
+				return true;
+			}
+		}
+	}
+
+	// Fallback: WinHTTP (direct, then automatic proxy), plus an https
+	// upgrade attempt for plain-http URLs. Assrt file URLs are
+	// rewritten to http://api.assrt.net, the same host whose API
+	// answers WinInet with 12152 on some machines.
+	std::vector<CStringW> urls;
+	urls.push_back(url);
+	if (url.Left(7) == L"http://") {
+		urls.push_back(L"https://" + url.Mid(7));
+	}
+	for (const auto& candidate : urls) {
+		for (const DWORD accessType : { WINHTTP_ACCESS_TYPE_NO_PROXY,
+										WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY }) {
+			HttpDiag diag;
+			std::vector<BYTE> data;
+			if (WinHttpGetRaw(candidate, accessType, headers, maxSize, data, diag)
+					&& diag.httpStatus >= 200 && diag.httpStatus < 300
+					&& !data.empty()) {
+				out = std::move(data);
+				return true;
+			}
+		}
+	}
+	out.clear();
+	return false;
 }
 
 CStringW JsonStr(const rapidjson::Value& obj, const char* name)
@@ -592,25 +787,70 @@ struct DownloadResult {
 bool AssrtApiGet(const CStringW& token, const CStringW& path, const CStringW& extraQuery,
 				 const OnlineSubStrings& strings, rapidjson::Document& json, CStringW& error)
 {
-	// https first; on transport failure retry over plain http (the
-	// scheme the IINA plugin uses). API-level errors come back as
-	// HTTP 400 with a JSON body and are handled below, not retried.
-	HttpDiag diagHttps, diagHttp;
+	// api.assrt.net answers normally (nginx, chunked JSON), but on
+	// some machines WinInet fails to parse its response and reports
+	// ERROR_HTTP_INVALID_SERVER_RESPONSE (12152) over both https and
+	// http, possibly involving the system proxy. So try several
+	// channels in order (see below), https before http, and stop at the
+	// first channel that returns parseable JSON. API-level errors
+	// (HTTP 400 + JSON body, e.g. invalid token) are definitive and
+	// handled below, not retried over other channels.
+	// The user runs a TUN-mode proxy: traffic is captured at the
+	// network adapter, so app-level "direct" still goes through the
+	// proxy and PRECONFIG/DIRECT differ little. WinHTTP direct goes
+	// first (no WPAD/system-proxy probing; TUN captures it anyway),
+	// then WinInet, then WinHTTP automatic proxy, then WinInet
+	// direct. The first channel is retried once at the end of the
+	// https round: TUN rule routing can fail intermittently, and a
+	// retry may land on a working route.
+	struct Attempt { ApiChannel channel; bool retry; };
+	static const Attempt httpsAttempts[] = {
+		{ ApiChannel::WinHttpDirect, false },
+		{ ApiChannel::WinInetPreconfig, false },
+		{ ApiChannel::WinHttpAutoProxy, false },
+		{ ApiChannel::WinInetDirect, false },
+		{ ApiChannel::WinHttpDirect, true },
+	};
+	static const Attempt httpAttempts[] = {
+		{ ApiChannel::WinHttpDirect, false },
+		{ ApiChannel::WinInetPreconfig, false },
+		{ ApiChannel::WinHttpAutoProxy, false },
+		{ ApiChannel::WinInetDirect, false },
+	};
+	std::vector<CStringW> failures;
 	bool gotJson = false;
-	for (int attempt = 0; attempt < 2 && !gotJson; attempt++) {
+	for (int scheme = 0; scheme < 2 && !gotJson; scheme++) {
+		const wchar_t* schemeName = scheme == 0 ? L"https" : L"http";
 		CStringW url;
 		url.Format(L"%s://api.assrt.net/v1%s?token=%s%s",
-				   attempt == 0 ? L"https" : L"http",
-				   path.GetString(), PercentEncode(token).GetString(), extraQuery.GetString());
-		HttpDiag& diag = attempt == 0 ? diagHttps : diagHttp;
-		gotJson = HttpApiGetJson(url, json, diag);
-		if (!gotJson && diag.httpStatus != 0) {
-			break; // server answered; switching scheme will not help
+				   schemeName, path.GetString(),
+				   PercentEncode(token).GetString(), extraQuery.GetString());
+		const Attempt* attempts = scheme == 0 ? httpsAttempts : httpAttempts;
+		const size_t attemptCount = scheme == 0 ? _countof(httpsAttempts) : _countof(httpAttempts);
+		for (size_t i = 0; i < attemptCount; i++) {
+			if (attempts[i].retry) {
+				::Sleep(800);
+			}
+			HttpDiag diag;
+			gotJson = HttpApiGetJsonChannel(url, attempts[i].channel, json, diag, true);
+			if (gotJson) {
+				break;
+			}
+			diag.channel.Format(L"%s/%s%s", schemeName,
+								ChannelLabel(attempts[i].channel),
+								attempts[i].retry ? L"#2" : L"");
+			failures.push_back(diag.Describe());
 		}
 	}
 	if (!gotJson) {
-		const HttpDiag& diag = diagHttp.httpStatus != 0 || diagHttp.winError != 0 ? diagHttp : diagHttps;
-		error.Format(L"Assrt: %s [%s]", strings.network.GetString(), diag.Describe().GetString());
+		CStringW detail;
+		for (size_t i = 0; i < failures.size(); i++) {
+			if (i > 0) {
+				detail += L"; ";
+			}
+			detail += failures[i];
+		}
+		error.Format(L"Assrt: %s [%s]", strings.network.GetString(), detail.GetString());
 		return false;
 	}
 	int status = -1;
