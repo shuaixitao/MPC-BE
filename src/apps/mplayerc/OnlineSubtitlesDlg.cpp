@@ -154,14 +154,113 @@ bool HttpGet(const CStringW& url, const CStringW& headers, std::vector<BYTE>& ou
 	return !out.empty();
 }
 
-bool HttpGetJson(const CStringW& url, rapidjson::Document& json)
+// Diagnostics for an API request, shown in the status line so a
+// screenshot is enough to tell connection failure / HTTP status /
+// API error / parse failure apart.
+struct HttpDiag {
+	DWORD httpStatus = 0;
+	DWORD winError = 0;
+	bool parseError = false;
+
+	CStringW Describe() const
+	{
+		CStringW out;
+		if (winError != 0) {
+			out.Format(L"WinInet %lu", winError);
+		} else if (httpStatus != 0) {
+			out.Format(L"HTTP %lu", httpStatus);
+			if (parseError) {
+				out += L", JSON parse error";
+			}
+		} else {
+			out = L"no response";
+		}
+		return out;
+	}
+};
+
+// GET a JSON API endpoint. Unlike CHTTPAsync (built for media
+// streaming, it fails on any non-200 and discards the body), this
+// returns the parsed body even for HTTP error statuses: Assrt
+// answers API errors such as an invalid token with HTTP 400 plus a
+// JSON error body, which must not be misreported as a network
+// failure. Returns false only on transport or JSON parse failure.
+bool HttpApiGetJson(const CStringW& url, rapidjson::Document& json, HttpDiag& diag)
 {
-	std::vector<BYTE> data;
-	if (!HttpGet(url, L"Accept: application/json\r\n", data, MAX_API_RESPONSE)) {
+	diag = HttpDiag();
+	CUrlParser parser;
+	if (!parser.Parse(url)) {
+		diag.winError = ERROR_INVALID_PARAMETER;
 		return false;
 	}
-	data.push_back(0);
-	return !json.Parse(reinterpret_cast<const char*>(data.data())).HasParseError();
+	const bool secure = parser.GetScheme() == INTERNET_SCHEME_HTTPS;
+	HINTERNET hSession = ::InternetOpenW(L"Mozilla/5.0", INTERNET_OPEN_TYPE_PRECONFIG,
+										 nullptr, nullptr, 0);
+	if (!hSession) {
+		diag.winError = ::GetLastError();
+		return false;
+	}
+	DWORD timeout = 10000;
+	::InternetSetOptionW(hSession, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+	::InternetSetOptionW(hSession, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+	::InternetSetOptionW(hSession, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+
+	bool ok = false;
+	HINTERNET hConnect = ::InternetConnectW(hSession, parser.GetHostName(),
+											parser.GetPortNumber(), nullptr, nullptr,
+											INTERNET_SERVICE_HTTP, 0, 0);
+	if (!hConnect) {
+		diag.winError = ::GetLastError();
+	} else {
+		const CStringW path = CStringW(parser.GetUrlPath()) + CStringW(parser.GetExtraInfo());
+		DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE;
+		if (secure) {
+			flags |= INTERNET_FLAG_SECURE;
+		}
+		HINTERNET hRequest = ::HttpOpenRequestW(hConnect, L"GET", path, nullptr,
+												nullptr, nullptr, flags, 0);
+		if (!hRequest) {
+			diag.winError = ::GetLastError();
+		} else {
+			const CStringW headers = L"Accept: application/json\r\nAccept-Encoding: identity\r\n";
+			if (!::HttpSendRequestW(hRequest, headers, headers.GetLength(), nullptr, 0)) {
+				diag.winError = ::GetLastError();
+			} else {
+				DWORD statusLen = sizeof(diag.httpStatus);
+				::HttpQueryInfoW(hRequest, HTTP_QUERY_FLAG_NUMBER | HTTP_QUERY_STATUS_CODE,
+								 &diag.httpStatus, &statusLen, nullptr);
+				std::vector<BYTE> data;
+				BYTE buffer[64 * 1024];
+				for (;;) {
+					DWORD read = 0;
+					if (!::InternetReadFile(hRequest, buffer, sizeof(buffer), &read)) {
+						diag.winError = ::GetLastError();
+						break;
+					}
+					if (read == 0) {
+						break;
+					}
+					if (data.size() + read > MAX_API_RESPONSE) {
+						diag.parseError = true;
+						break;
+					}
+					data.insert(data.end(), buffer, buffer + read);
+				}
+				if (diag.winError == 0 && !diag.parseError) {
+					data.push_back(0);
+					if (json.Parse(reinterpret_cast<const char*>(data.data())).HasParseError()) {
+						diag.parseError = true;
+					} else {
+						ok = true;
+					}
+				}
+			}
+			::InternetCloseHandle(hRequest);
+		}
+		::InternetCloseHandle(hConnect);
+	}
+	::InternetCloseHandle(hSession);
+	return ok;
 }
 
 CStringW JsonStr(const rapidjson::Value& obj, const char* name)
@@ -434,6 +533,7 @@ struct OnlineSubStrings {
 	CStringW fullSeason;
 	CStringW sourceFoundFmt;
 	CStringW sourceNoResults;
+	CStringW assrtTokenInvalid;
 };
 
 OnlineSubStrings LoadOnlineSubStrings()
@@ -449,6 +549,7 @@ OnlineSubStrings LoadOnlineSubStrings()
 	s.fullSeason = ResStr(IDS_ONLINESUB_FULL_SEASON);
 	s.sourceFoundFmt = ResStr(IDS_ONLINESUB_SOURCE_FOUND);
 	s.sourceNoResults = ResStr(IDS_ONLINESUB_SOURCE_NO_RESULTS);
+	s.assrtTokenInvalid = ResStr(IDS_ONLINESUB_ERR_ASSRT_TOKEN_INVALID);
 	return s;
 }
 
@@ -491,21 +592,39 @@ struct DownloadResult {
 bool AssrtApiGet(const CStringW& token, const CStringW& path, const CStringW& extraQuery,
 				 const OnlineSubStrings& strings, rapidjson::Document& json, CStringW& error)
 {
-	// Plain HTTP: the https endpoint is known to misbehave with some
-	// clients; assrt's API docs support http:// explicitly.
-	CStringW url;
-	url.Format(L"http://api.assrt.net/v1%s?token=%s%s",
-			   path.GetString(), PercentEncode(token).GetString(), extraQuery.GetString());
-	if (!HttpGetJson(url, json)) {
-		error = strings.network;
+	// https first; on transport failure retry over plain http (the
+	// scheme the IINA plugin uses). API-level errors come back as
+	// HTTP 400 with a JSON body and are handled below, not retried.
+	HttpDiag diagHttps, diagHttp;
+	bool gotJson = false;
+	for (int attempt = 0; attempt < 2 && !gotJson; attempt++) {
+		CStringW url;
+		url.Format(L"%s://api.assrt.net/v1%s?token=%s%s",
+				   attempt == 0 ? L"https" : L"http",
+				   path.GetString(), PercentEncode(token).GetString(), extraQuery.GetString());
+		HttpDiag& diag = attempt == 0 ? diagHttps : diagHttp;
+		gotJson = HttpApiGetJson(url, json, diag);
+		if (!gotJson && diag.httpStatus != 0) {
+			break; // server answered; switching scheme will not help
+		}
+	}
+	if (!gotJson) {
+		const HttpDiag& diag = diagHttp.httpStatus != 0 || diagHttp.winError != 0 ? diagHttp : diagHttps;
+		error.Format(L"Assrt: %s [%s]", strings.network.GetString(), diag.Describe().GetString());
 		return false;
 	}
 	int status = -1;
 	getJsonValue(json, "status", status);
 	if (status != 0) {
 		CStringW errmsg = JsonStr(json, "errmsg");
+		CStringW errmsgLower = errmsg;
+		errmmsgLower.MakeLower();
+		if (status == 20001 || errmsgLower.Find(L"invalid token") >= 0) {
+			error = strings.assrtTokenInvalid;
+			return false;
+		}
 		if (errmsg.IsEmpty()) {
-			errmsg.Format(L"%d", status);
+			errmmsg.Format(L"%d", status);
 		}
 		error.Format(strings.apiErrorFmt, L"Assrt", errmsg.GetString());
 		return false;
@@ -669,8 +788,10 @@ bool SearchSubDL(const SearchRequest& req, std::vector<OnlineSubtitleItem>& item
 		}
 
 		rapidjson::Document json;
-		if (!HttpGetJson(url, json)) {
-			attemptError = req.strings.network;
+		HttpDiag diag;
+		if (!HttpApiGetJson(url, json, diag)) {
+			attemptError.Format(L"SubDL: %s [%s]", req.strings.network.GetString(),
+								diag.Describe().GetString());
 			return false;
 		}
 		bool status = false;
@@ -681,6 +802,9 @@ bool SearchSubDL(const SearchRequest& req, std::vector<OnlineSubtitleItem>& item
 				rawError = L"unknown";
 			}
 			attemptError.Format(req.strings.apiErrorFmt, L"SubDL", rawError.GetString());
+			if (diag.httpStatus != 0 && diag.httpStatus != 200) {
+				attemptError.AppendFormat(L" [%s]", diag.Describe().GetString());
+			}
 			return false;
 		}
 
@@ -1012,30 +1136,6 @@ BOOL COnlineSubtitlesDlg::OnInitDialog()
 	m_list.InsertColumn(3, ResStr(IDS_ONLINESUB_COL_FORMAT), LVCFMT_LEFT, 60);
 	m_list.InsertColumn(4, ResStr(IDS_ONLINESUB_COL_INFO), LVCFMT_LEFT, 150);
 
-	// Remember the initial layout so the dialog can be resized:
-	// flags bit0 = move with right edge, bit1 = move with bottom edge,
-	// bit2 = stretch horizontally, bit3 = stretch vertically.
-	{
-		CRect client;
-		GetClientRect(client);
-		m_initClient = client.Size();
-		CRect window;
-		GetWindowRect(window);
-		m_initWindow = window.Size();
-		const struct { int id; int flags; } ctrls[] = {
-			{ IDC_EDIT1, 4 }, { IDC_COMBO1, 1 }, { IDC_BUTTON1, 1 },
-			{ IDC_LIST1, 4 | 8 }, { IDC_STATIC1, 2 | 4 },
-			{ IDC_BUTTON2, 1 | 2 }, { IDCANCEL, 1 | 2 },
-		};
-		for (const auto& c : ctrls) {
-			CRect rect;
-			GetDlgItem(c.id)->GetWindowRect(rect);
-			ScreenToClient(rect);
-			m_layout.push_back({ c.id, rect, c.flags });
-		}
-	}
-	AdjustTitleColumn();
-
 	SetBusy(false, ResStr(IDS_ONLINESUB_HINT));
 	DarkTheme::ThemeDialog(GetSafeHwnd());
 
@@ -1049,61 +1149,10 @@ BOOL COnlineSubtitlesDlg::OnInitDialog()
 BEGIN_MESSAGE_MAP(COnlineSubtitlesDlg, CDialog)
 	ON_BN_CLICKED(IDC_BUTTON1, OnBnClickedSearch)
 	ON_BN_CLICKED(IDC_BUTTON2, OnBnClickedDownload)
-	ON_WM_SIZE()
-	ON_WM_GETMINMAXINFO()
 	ON_NOTIFY(NM_DBLCLK, IDC_LIST1, OnNMDblclkList)
 	ON_MESSAGE(WM_ONLINESUB_SEARCH_DONE, OnSearchDone)
 	ON_MESSAGE(WM_ONLINESUB_DOWNLOAD_DONE, OnDownloadDone)
 END_MESSAGE_MAP()
-
-void COnlineSubtitlesDlg::AdjustTitleColumn()
-{
-	if (!m_list.GetSafeHwnd()) {
-		return;
-	}
-	CRect client;
-	m_list.GetClientRect(client);
-	int others = 0;
-	for (int i = 0; i < 5; i++) {
-		if (i != 1) {
-			others += m_list.GetColumnWidth(i);
-		}
-	}
-	const int title = client.Width() - others - ::GetSystemMetrics(SM_CXVSCROLL) - 4;
-	m_list.SetColumnWidth(1, title > 200 ? title : 200);
-}
-
-void COnlineSubtitlesDlg::OnSize(UINT nType, int cx, int cy)
-{
-	CDialog::OnSize(nType, cx, cy);
-	if (m_layout.empty() || nType == SIZE_MINIMIZED) {
-		return;
-	}
-	const int dx = cx - m_initClient.cx;
-	const int dy = cy - m_initClient.cy;
-	for (const auto& c : m_layout) {
-		CWnd* wnd = GetDlgItem(c.id);
-		if (!wnd) {
-			continue;
-		}
-		CRect rect = c.rect;
-		if (c.flags & 1) { rect.OffsetRect(dx, 0); }
-		if (c.flags & 2) { rect.OffsetRect(0, dy); }
-		if (c.flags & 4) { rect.right += dx; }
-		if (c.flags & 8) { rect.bottom += dy; }
-		wnd->MoveWindow(rect);
-	}
-	AdjustTitleColumn();
-}
-
-void COnlineSubtitlesDlg::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
-{
-	CDialog::OnGetMinMaxInfo(lpMMI);
-	if (m_initWindow.cx > 0) {
-		lpMMI->ptMinTrackSize.x = m_initWindow.cx;
-		lpMMI->ptMinTrackSize.y = m_initWindow.cy;
-	}
-}
 
 void COnlineSubtitlesDlg::SetBusy(bool busy, const CStringW& status /*= CStringW()*/)
 {
