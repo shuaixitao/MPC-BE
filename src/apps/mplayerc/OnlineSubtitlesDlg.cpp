@@ -235,8 +235,45 @@ CStringW CleanTitle(CStringW str)
 	return out;
 }
 
+// Find an NxNN tag (e.g. "1x04"); returns its position or -1.
+// Guards against resolutions (1920x1080, 720x480: the season part is
+// longer than two digits) and codec tags (x264: no digits before 'x').
+int FindNxNN(const CStringW& str, int& season, int& episode)
+{
+	const int len = str.GetLength();
+	for (int i = 0; i < len; i++) {
+		if (!iswdigit(str[i]) || (i > 0 && iswdigit(str[i - 1]))) {
+			continue;
+		}
+		int j = i;
+		int s = 0, sDigits = 0;
+		while (j < len && iswdigit(str[j])) {
+			s = s * 10 + (str[j] - L'0');
+			j++;
+			sDigits++;
+		}
+		if (sDigits > 2 || s < 1 || j >= len || (str[j] != L'x' && str[j] != L'X')) {
+			continue;
+		}
+		j++;
+		int e = 0, eDigits = 0;
+		while (j < len && iswdigit(str[j])) {
+			e = e * 10 + (str[j] - L'0');
+			j++;
+			eDigits++;
+		}
+		if (eDigits < 2 || eDigits > 3) {
+			continue;
+		}
+		season = s;
+		episode = e;
+		return i;
+	}
+	return -1;
+}
+
 // Find an SxxEyy tag; returns its position or -1.
-int FindSeasonEpisode(const CStringW& str, int& season, int& episode)
+int FindSxxEyy(const CStringW& str, int& season, int& episode)
 {
 	const int len = str.GetLength();
 	for (int i = 0; i + 3 < len; i++) {
@@ -277,20 +314,40 @@ int FindSeasonEpisode(const CStringW& str, int& season, int& episode)
 	return -1;
 }
 
+// Find a season/episode tag in either SxxEyy or NxNN form, whichever
+// comes first; returns its position or -1.
+int FindSeasonEpisode(const CStringW& str, int& season, int& episode)
+{
+	int s1 = -1, e1 = -1, s2 = -1, e2 = -1;
+	const int posSxx = FindSxxEyy(str, s1, e1);
+	const int posNx = FindNxNN(str, s2, e2);
+	if (posNx >= 0 && (posSxx < 0 || posNx < posSxx)) {
+		season = s2;
+		episode = e2;
+		return posNx;
+	}
+	if (posSxx >= 0) {
+		season = s1;
+		episode = e1;
+		return posSxx;
+	}
+	return -1;
+}
+
 bool MatchesEpisode(const CStringW& name, int season, int episode)
 {
 	int s = -1, e = -1;
 	return FindSeasonEpisode(name, s, e) >= 0 && s == season && e == episode;
 }
 
-OnlineSubtitleParsedName ParseVideoFileName(const CStringW& videoPath)
+// Parse a video file name (without extension) or a user-typed search
+// query into title / season / episode / year. Episode titles and
+// quality tags after the season/episode tag are dropped, so e.g.
+// "The Vampire Diaries 1x04 Family Ties" yields title
+// "The Vampire Diaries", season 1, episode 4.
+OnlineSubtitleParsedName ParseNameText(const CStringW& name)
 {
 	OnlineSubtitleParsedName parsed;
-	CStringW name = GetFileName(videoPath);
-	const int dot = name.ReverseFind(L'.');
-	if (dot > 0) {
-		name.Truncate(dot);
-	}
 
 	int season = -1, episode = -1;
 	const int sePos = FindSeasonEpisode(name, season, episode);
@@ -339,6 +396,16 @@ OnlineSubtitleParsedName ParseVideoFileName(const CStringW& videoPath)
 	return parsed;
 }
 
+OnlineSubtitleParsedName ParseVideoFileName(const CStringW& videoPath)
+{
+	CStringW name = GetFileName(videoPath);
+	const int dot = name.ReverseFind(L'.');
+	if (dot > 0) {
+		name.Truncate(dot);
+	}
+	return ParseNameText(name);
+}
+
 CStringW SanitizeFileName(CStringW name)
 {
 	const CStringW invalid = L"<>:\"/\\|?*";
@@ -365,6 +432,8 @@ struct OnlineSubStrings {
 	CStringW noAssrtToken;
 	CStringW noSubdlKey;
 	CStringW fullSeason;
+	CStringW sourceFoundFmt;
+	CStringW sourceNoResults;
 };
 
 OnlineSubStrings LoadOnlineSubStrings()
@@ -378,6 +447,8 @@ OnlineSubStrings LoadOnlineSubStrings()
 	s.noAssrtToken = ResStr(IDS_ONLINESUB_ERR_NO_ASSRT_TOKEN);
 	s.noSubdlKey = ResStr(IDS_ONLINESUB_ERR_NO_SUBDL_KEY);
 	s.fullSeason = ResStr(IDS_ONLINESUB_FULL_SEASON);
+	s.sourceFoundFmt = ResStr(IDS_ONLINESUB_SOURCE_FOUND);
+	s.sourceNoResults = ResStr(IDS_ONLINESUB_SOURCE_NO_RESULTS);
 	return s;
 }
 
@@ -394,8 +465,9 @@ struct SearchRequest {
 struct SearchResult {
 	int generation = 0;
 	std::vector<OnlineSubtitleItem> items;
-	CStringW error; // non-empty when nothing could be searched at all
-	CStringW note;  // partial failure note (one of two sources failed)
+	// Per-source outcome, e.g. "Assrt: 12 | SubDL: <error>", so one
+	// source failing never hides what the other source returned.
+	CStringW summary;
 };
 
 struct DownloadRequest {
@@ -575,101 +647,127 @@ bool ResolveAssrtFiles(const DownloadRequest& req, std::vector<OnlineSubtitleIte
 
 bool SearchSubDL(const SearchRequest& req, std::vector<OnlineSubtitleItem>& items, CStringW& error)
 {
-	CStringW query = req.parsed.titleOnly.IsEmpty() ? req.query : req.parsed.titleOnly;
-	// If the user edited the keyword, honour it over the parsed title.
-	if (req.query != req.parsed.query) {
-		query = req.query;
-	}
-	CStringW url;
-	url.Format(L"https://api.subdl.com/api/v1/subtitles?api_key=%s&film_name=%s"
-			   L"&languages=ZH-HANS,ZH-HANT,EN&subs_per_page=%d&unpack=1&releases=1&client=custom_integration",
-			   PercentEncode(req.subdlApiKey).GetString(), PercentEncode(query).GetString(), MAX_RESULTS);
-	if (req.parsed.season >= 0 && req.parsed.episode >= 0) {
-		url.AppendFormat(L"&type=tv&season_number=%d&episode_number=%d", req.parsed.season, req.parsed.episode);
-	} else {
-		url += L"&type=movie";
-		if (req.parsed.year > 0) {
-			url.AppendFormat(L"&year=%d", req.parsed.year);
-		}
-	}
+	const CStringW query = req.parsed.titleOnly.IsEmpty() ? req.query : req.parsed.titleOnly;
 
-	rapidjson::Document json;
-	if (!HttpGetJson(url, json)) {
-		error = req.strings.network;
-		return false;
-	}
-	bool status = false;
-	getJsonValue(json, "status", status);
-	if (!status) {
-		CStringW errmsg = JsonStr(json, "error");
-		if (errmsg.IsEmpty()) {
-			errmsg = L"unknown";
+	// One API attempt. With filters, type/season/episode/year are sent;
+	// without, only the plain title (downgrade retry, see below).
+	auto attempt = [&](bool withFilters, std::vector<OnlineSubtitleItem>& out,
+					   CStringW& attemptError, CStringW& rawError) -> bool {
+		CStringW url;
+		url.Format(L"https://api.subdl.com/api/v1/subtitles?api_key=%s&film_name=%s"
+				   L"&languages=ZH-HANS,ZH-HANT,EN&subs_per_page=%d&unpack=1&releases=1&client=custom_integration",
+				   PercentEncode(req.subdlApiKey).GetString(), PercentEncode(query).GetString(), MAX_RESULTS);
+		if (withFilters) {
+			if (req.parsed.season >= 0 && req.parsed.episode >= 0) {
+				url.AppendFormat(L"&type=tv&season_number=%d&episode_number=%d", req.parsed.season, req.parsed.episode);
+			} else {
+				url += L"&type=movie";
+				if (req.parsed.year > 0) {
+					url.AppendFormat(L"&year=%d", req.parsed.year);
+				}
+			}
 		}
-		error.Format(req.strings.apiErrorFmt, L"SubDL", errmsg.GetString());
-		return false;
-	}
 
-	for (const rapidjson::Value* s : JsonArrayOrSingle(json, "subtitles")) {
-		OnlineSubtitleItem item;
-		item.source = L"SubDL";
-		item.title = JsonStr(*s, "release_name");
-		if (item.title.IsEmpty()) {
-			item.title = JsonStr(*s, "name");
+		rapidjson::Document json;
+		if (!HttpGetJson(url, json)) {
+			attemptError = req.strings.network;
+			return false;
 		}
-		item.language = JsonStr(*s, "language");
-		if (item.language.IsEmpty()) {
-			item.language = JsonStr(*s, "lang");
+		bool status = false;
+		getJsonValue(json, "status", status);
+		if (!status) {
+			rawError = JsonStr(json, "error");
+			if (rawError.IsEmpty()) {
+				rawError = L"unknown";
+			}
+			attemptError.Format(req.strings.apiErrorFmt, L"SubDL", rawError.GetString());
+			return false;
 		}
-		CStringW info;
-		const int fps = JsonInt(*s, "fps", 0);
-		if (fps > 0) {
-			info.AppendFormat(L"%dfps", fps);
-		}
-		bool hi = false, fullSeason = false;
-		getJsonValue(*s, "hi", hi);
-		getJsonValue(*s, "full_season", fullSeason);
-		if (hi) {
-			if (!info.IsEmpty()) info += L"  ";
-			info += L"HI";
-		}
-		if (fullSeason) {
-			if (!info.IsEmpty()) info += L"  ";
-			info += req.strings.fullSeason;
-		}
-		item.info = info;
 
-		for (const rapidjson::Value* f : JsonArrayOrSingle(*s, "unpack_files")) {
-			OnlineSubtitleItem::File file;
-			file.name = JsonStr(*f, "name");
-			CStringW format = JsonStr(*f, "format");
-			format.MakeLower();
-			const CStringW fileUrl = JsonStr(*f, "url");
-			if (fileUrl.IsEmpty() || file.name.IsEmpty()) {
-				continue;
-			}
-			if (!format.IsEmpty() && !IsSubtitleFileName(L"x." + format)) {
-				continue;
-			}
-			if (!IsSubtitleFileName(file.name)) {
-				continue;
-			}
-			file.url = (fileUrl.Left(4) == L"http") ? fileUrl : (L"https://dl.subdl.com" + fileUrl);
-			file.season = JsonInt(*f, "season", -1);
-			file.episode = JsonInt(*f, "episode", -1);
-			item.files.push_back(file);
-			if (item.format.IsEmpty()) {
-				item.format = format.IsEmpty() ? FileExtLower(file.name) : format;
-			}
-		}
-		// Results without unpack_files are zip bundles; v1 cannot use them.
-		if (!item.files.empty()) {
+		for (const rapidjson::Value* s : JsonArrayOrSingle(json, "subtitles")) {
+			OnlineSubtitleItem item;
+			item.source = L"SubDL";
+			item.title = JsonStr(*s, "release_name");
 			if (item.title.IsEmpty()) {
-				item.title = item.files[0].name;
+				item.title = JsonStr(*s, "name");
 			}
-			items.push_back(item);
+			item.language = JsonStr(*s, "language");
+			if (item.language.IsEmpty()) {
+				item.language = JsonStr(*s, "lang");
+			}
+			CStringW info;
+			const int fps = JsonInt(*s, "fps", 0);
+			if (fps > 0) {
+				info.AppendFormat(L"%dfps", fps);
+			}
+			bool hi = false, fullSeason = false;
+			getJsonValue(*s, "hi", hi);
+			getJsonValue(*s, "full_season", fullSeason);
+			if (hi) {
+				if (!info.IsEmpty()) info += L"  ";
+				info += L"HI";
+			}
+			if (fullSeason) {
+				if (!info.IsEmpty()) info += L"  ";
+				info += req.strings.fullSeason;
+			}
+			item.info = info;
+
+			for (const rapidjson::Value* f : JsonArrayOrSingle(*s, "unpack_files")) {
+				OnlineSubtitleItem::File file;
+				file.name = JsonStr(*f, "name");
+				CStringW format = JsonStr(*f, "format");
+				format.MakeLower();
+				const CStringW fileUrl = JsonStr(*f, "url");
+				if (fileUrl.IsEmpty() || file.name.IsEmpty()) {
+					continue;
+				}
+				if (!format.IsEmpty() && !IsSubtitleFileName(L"x." + format)) {
+					continue;
+				}
+				if (!IsSubtitleFileName(file.name)) {
+					continue;
+				}
+				file.url = (fileUrl.Left(4) == L"http") ? fileUrl : (L"https://dl.subdl.com" + fileUrl);
+				file.season = JsonInt(*f, "season", -1);
+				file.episode = JsonInt(*f, "episode", -1);
+				item.files.push_back(file);
+				if (item.format.IsEmpty()) {
+					item.format = format.IsEmpty() ? FileExtLower(file.name) : format;
+				}
+			}
+			// Results without unpack_files are zip bundles; v1 cannot use them.
+			if (!item.files.empty()) {
+				if (item.title.IsEmpty()) {
+					item.title = item.files[0].name;
+				}
+				out.push_back(item);
+			}
 		}
+		return true;
+	};
+
+	CStringW rawError;
+	if (attempt(true, items, error, rawError)) {
+		return true;
 	}
-	return true;
+	// SubDL could not match the title with type/season/episode/year
+	// filters (parse mismatch or its data differs): retry once with
+	// only the plain title before giving up.
+	CStringW rawLower = rawError;
+	rawLower.MakeLower();
+	if (rawLower.Find(L"can't find") >= 0 || rawLower.Find(L"cannot find") >= 0
+			|| rawLower.Find(L"not found") >= 0) {
+		std::vector<OnlineSubtitleItem> retryItems;
+		CStringW retryError, retryRaw;
+		if (attempt(false, retryItems, retryError, retryRaw)) {
+			items = retryItems;
+			error.Empty();
+			return true;
+		}
+		error = retryError;
+	}
+	return false;
 }
 
 // ---------------- download to disk ----------------
@@ -805,44 +903,53 @@ SearchResult DoSearch(const SearchRequest& req)
 
 	const bool wantAssrt = (req.source == 0 || req.source == 2);
 	const bool wantSubDL = (req.source == 1 || req.source == 2);
-	std::vector<CStringW> errors;
+	std::vector<CStringW> segments;
+
+	auto addSegment = [&](const CStringW& source, bool ok, size_t count, const CStringW& error) {
+		CStringW segment;
+		if (!ok) {
+			// API errors already carry the source name; others get it here.
+			segment = (error.Find(source) == 0) ? error : (source + L": " + error);
+		} else if (count > 0) {
+			segment.Format(req.strings.sourceFoundFmt, source.GetString(), static_cast<int>(count));
+		} else {
+			segment.Format(req.strings.sourceNoResults, source.GetString());
+		}
+		segments.push_back(segment);
+	};
 
 	if (wantAssrt) {
 		if (req.assrtToken.IsEmpty()) {
-			errors.push_back(req.strings.noAssrtToken);
+			addSegment(L"Assrt", false, 0, req.strings.noAssrtToken);
 		} else {
 			CStringW error;
 			std::vector<OnlineSubtitleItem> items;
-			if (SearchAssrt(req, items, error)) {
+			const bool ok = SearchAssrt(req, items, error);
+			addSegment(L"Assrt", ok, items.size(), error);
+			if (ok) {
 				result.items.insert(result.items.end(), items.begin(), items.end());
-			} else {
-				errors.push_back(error);
 			}
 		}
 	}
 	if (wantSubDL) {
 		if (req.subdlApiKey.IsEmpty()) {
-			errors.push_back(req.strings.noSubdlKey);
+			addSegment(L"SubDL", false, 0, req.strings.noSubdlKey);
 		} else {
 			CStringW error;
 			std::vector<OnlineSubtitleItem> items;
-			if (SearchSubDL(req, items, error)) {
+			const bool ok = SearchSubDL(req, items, error);
+			addSegment(L"SubDL", ok, items.size(), error);
+			if (ok) {
 				result.items.insert(result.items.end(), items.begin(), items.end());
-			} else {
-				errors.push_back(error);
 			}
 		}
 	}
 
-	if (result.items.empty() && !errors.empty()) {
-		for (size_t i = 0; i < errors.size(); i++) {
-			if (i > 0) {
-				result.error += L"\n";
-			}
-			result.error += errors[i];
+	for (size_t i = 0; i < segments.size(); i++) {
+		if (i > 0) {
+			result.summary += L"  |  ";
 		}
-	} else if (!errors.empty()) {
-		result.note = errors[0];
+		result.summary += segments[i];
 	}
 	return result;
 }
@@ -905,6 +1012,30 @@ BOOL COnlineSubtitlesDlg::OnInitDialog()
 	m_list.InsertColumn(3, ResStr(IDS_ONLINESUB_COL_FORMAT), LVCFMT_LEFT, 60);
 	m_list.InsertColumn(4, ResStr(IDS_ONLINESUB_COL_INFO), LVCFMT_LEFT, 150);
 
+	// Remember the initial layout so the dialog can be resized:
+	// flags bit0 = move with right edge, bit1 = move with bottom edge,
+	// bit2 = stretch horizontally, bit3 = stretch vertically.
+	{
+		CRect client;
+		GetClientRect(client);
+		m_initClient = client.Size();
+		CRect window;
+		GetWindowRect(window);
+		m_initWindow = window.Size();
+		const struct { int id; int flags; } ctrls[] = {
+			{ IDC_EDIT1, 4 }, { IDC_COMBO1, 1 }, { IDC_BUTTON1, 1 },
+			{ IDC_LIST1, 4 | 8 }, { IDC_STATIC1, 2 | 4 },
+			{ IDC_BUTTON2, 1 | 2 }, { IDCANCEL, 1 | 2 },
+		};
+		for (const auto& c : ctrls) {
+			CRect rect;
+			GetDlgItem(c.id)->GetWindowRect(rect);
+			ScreenToClient(rect);
+			m_layout.push_back({ c.id, rect, c.flags });
+		}
+	}
+	AdjustTitleColumn();
+
 	SetBusy(false, ResStr(IDS_ONLINESUB_HINT));
 	DarkTheme::ThemeDialog(GetSafeHwnd());
 
@@ -918,10 +1049,61 @@ BOOL COnlineSubtitlesDlg::OnInitDialog()
 BEGIN_MESSAGE_MAP(COnlineSubtitlesDlg, CDialog)
 	ON_BN_CLICKED(IDC_BUTTON1, OnBnClickedSearch)
 	ON_BN_CLICKED(IDC_BUTTON2, OnBnClickedDownload)
+	ON_WM_SIZE()
+	ON_WM_GETMINMAXINFO()
 	ON_NOTIFY(NM_DBLCLK, IDC_LIST1, OnNMDblclkList)
 	ON_MESSAGE(WM_ONLINESUB_SEARCH_DONE, OnSearchDone)
 	ON_MESSAGE(WM_ONLINESUB_DOWNLOAD_DONE, OnDownloadDone)
 END_MESSAGE_MAP()
+
+void COnlineSubtitlesDlg::AdjustTitleColumn()
+{
+	if (!m_list.GetSafeHwnd()) {
+		return;
+	}
+	CRect client;
+	m_list.GetClientRect(client);
+	int others = 0;
+	for (int i = 0; i < 5; i++) {
+		if (i != 1) {
+			others += m_list.GetColumnWidth(i);
+		}
+	}
+	const int title = client.Width() - others - ::GetSystemMetrics(SM_CXVSCROLL) - 4;
+	m_list.SetColumnWidth(1, title > 200 ? title : 200);
+}
+
+void COnlineSubtitlesDlg::OnSize(UINT nType, int cx, int cy)
+{
+	CDialog::OnSize(nType, cx, cy);
+	if (m_layout.empty() || nType == SIZE_MINIMIZED) {
+		return;
+	}
+	const int dx = cx - m_initClient.cx;
+	const int dy = cy - m_initClient.cy;
+	for (const auto& c : m_layout) {
+		CWnd* wnd = GetDlgItem(c.id);
+		if (!wnd) {
+			continue;
+		}
+		CRect rect = c.rect;
+		if (c.flags & 1) { rect.OffsetRect(dx, 0); }
+		if (c.flags & 2) { rect.OffsetRect(0, dy); }
+		if (c.flags & 4) { rect.right += dx; }
+		if (c.flags & 8) { rect.bottom += dy; }
+		wnd->MoveWindow(rect);
+	}
+	AdjustTitleColumn();
+}
+
+void COnlineSubtitlesDlg::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
+{
+	CDialog::OnGetMinMaxInfo(lpMMI);
+	if (m_initWindow.cx > 0) {
+		lpMMI->ptMinTrackSize.x = m_initWindow.cx;
+		lpMMI->ptMinTrackSize.y = m_initWindow.cy;
+	}
+}
 
 void COnlineSubtitlesDlg::SetBusy(bool busy, const CStringW& status /*= CStringW()*/)
 {
@@ -966,10 +1148,17 @@ void COnlineSubtitlesDlg::StartSearch()
 		return;
 	}
 
+	// Re-parse whatever is in the box (the user may have typed or
+	// pasted a "1x04"-style name), and show the normalized query.
+	m_parsed = ParseNameText(query);
+	if (!m_parsed.query.IsEmpty() && m_parsed.query != query) {
+		m_editQuery.SetWindowTextW(m_parsed.query);
+	}
+
 	SearchRequest req;
 	req.generation = ++m_generation;
 	req.source = m_cbSource.GetCurSel();
-	req.query = query;
+	req.query = m_parsed.query.IsEmpty() ? query : m_parsed.query;
 	req.parsed = m_parsed;
 	const CAppSettings& s = AfxGetAppSettings();
 	req.assrtToken = Trimmed(s.strAssrtToken);
@@ -1000,18 +1189,15 @@ LRESULT COnlineSubtitlesDlg::OnSearchDone(WPARAM /*wParam*/, LPARAM lParam)
 	}
 	m_items = std::move(result->items);
 	PopulateList();
-	if (!result->error.IsEmpty()) {
-		SetBusy(false, result->error);
-	} else if (m_items.empty()) {
-		SetBusy(false, ResStr(IDS_ONLINESUB_NO_RESULTS));
-	} else {
-		CStringW status;
-		status.Format(ResStr(IDS_ONLINESUB_FOUND), static_cast<int>(m_items.size()));
-		if (!result->note.IsEmpty()) {
-			status += L"  (" + result->note + L")";
-		}
-		SetBusy(false, status);
+	CStringW status = result->summary;
+	if (!m_items.empty()) {
+		CStringW found;
+		found.Format(ResStr(IDS_ONLINESUB_FOUND), static_cast<int>(m_items.size()));
+		status += L"  " + found;
+	} else if (status.IsEmpty()) {
+		status = ResStr(IDS_ONLINESUB_NO_RESULTS);
 	}
+	SetBusy(false, status);
 	return 0;
 }
 

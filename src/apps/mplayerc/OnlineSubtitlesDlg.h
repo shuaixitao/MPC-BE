@@ -87,11 +87,14 @@ protected:
 	afx_msg void OnBnClickedSearch();
 	afx_msg void OnBnClickedDownload();
 	afx_msg void OnNMDblclkList(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnSize(UINT nType, int cx, int cy);
+	afx_msg void OnGetMinMaxInfo(MINMAXINFO* lpMMI);
 	afx_msg LRESULT OnSearchDone(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnDownloadDone(WPARAM wParam, LPARAM lParam);
 
 private:
 	void SetBusy(bool busy, const CStringW& status = CStringW());
+	void AdjustTitleColumn();
 	void StartSearch();
 	void StartDownload(int index);
 	void PopulateList();
@@ -101,6 +104,12 @@ private:
 	std::vector<OnlineSubtitleItem> m_items;
 	bool m_busy = false;
 	int m_generation = 0;
+
+	// Initial layout, for resizing (delta-based).
+	struct CtrlLayout { int id; CRect rect; int flags; };
+	std::vector<CtrlLayout> m_layout;
+	CSize m_initClient = CSize(0, 0);
+	CSize m_initWindow = CSize(0, 0);
 
 	CEdit m_editQuery;
 	CComboBox m_cbSource;

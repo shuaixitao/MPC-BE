@@ -998,7 +998,7 @@ BEGIN
 END
 
 IDD_SUBTITLEDL_DLG DIALOGEX 0, 0, 560, 292
-STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
 CAPTION "Find Online Subtitles"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
@@ -2670,6 +2670,8 @@ BEGIN
     IDS_ONLINESUB_ERR_NO_QUERY            "Enter a title to search."
     IDS_ONLINESUB_ERR_NO_ASSRT_TOKEN      "Assrt token is not set (Options > Subtitles)."
     IDS_ONLINESUB_ERR_NO_SUBDL_KEY        "SubDL API key is not set (Options > Subtitles)."
+    IDS_ONLINESUB_SOURCE_FOUND            "%s: %d subtitle(s)"
+    IDS_ONLINESUB_SOURCE_NO_RESULTS       "%s: no results"
     IDS_CM_INPUT_AUTO       "Auto-Detect"
     IDS_CM_AMBIENTLIGHT_BRIGHT "Bright (2.2 Gamma)"
     IDS_CM_AMBIENTLIGHT_DIM "Dim (2.35 Gamma)"

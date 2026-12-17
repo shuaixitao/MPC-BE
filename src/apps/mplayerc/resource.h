@@ -1835,6 +1835,8 @@
 #define IDS_ONLINESUB_ERR_NO_QUERY            44124
 #define IDS_ONLINESUB_ERR_NO_ASSRT_TOKEN      44125
 #define IDS_ONLINESUB_ERR_NO_SUBDL_KEY        44126
+#define IDS_ONLINESUB_SOURCE_FOUND            44127
+#define IDS_ONLINESUB_SOURCE_NO_RESULTS       44128
 
 // Next default values for new objects
 //
